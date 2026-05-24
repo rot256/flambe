@@ -483,16 +483,16 @@ fn find_unique_target(
                     return None;
                 }
 
-                if let Some(default_run) = &default_run {
-                    if default_run != &target.name {
-                        return None;
-                    }
+                if let Some(default_run) = &default_run
+                    && default_run != &target.name
+                {
+                    return None;
                 }
 
-                if let Some(target_name) = target_name {
-                    if target_name != target.name {
-                        return None;
-                    }
+                if let Some(target_name) = target_name
+                    && target_name != target.name
+                {
+                    return None;
                 }
 
                 Some(BinaryTarget {
