@@ -55,10 +55,12 @@ jobs:
         run: |
           set -euo pipefail
           xcrun xctrace list templates >/dev/null
-          target/debug/flambe --time-limit 3s -o flambe-smoke.txt -- /bin/sh -c 'i=0; while [ $i -lt 1000000 ]; do i=$((i + 1)); done'
-          grep -q '## Sample summary' flambe-smoke.txt
-          grep -q '## Top frames' flambe-smoke.txt
-          grep -q '## Raw folded stacks' flambe-smoke.txt
+          target/debug/flambe capture --time-limit 3s -- /bin/sh -c 'i=0; while [ $i -lt 1000000 ]; do i=$((i + 1)); done'
+          test -s flambe.folded
+          target/debug/flambe render
+          grep -q '# flambe text flamegraph' flambe.txt
+          target/debug/flambe summary | grep -q '## Top symbols'
+          target/debug/flambe query functions | grep -q 'function'
       - name: Run cargo flambe
         run: |
           set -euo pipefail
@@ -74,10 +76,12 @@ jobs:
             '    println!("{value}");' \
             '}' \
             > /tmp/flambe-smoke/src/main.rs
-          cargo flambe --manifest-path /tmp/flambe-smoke/Cargo.toml --dev --time-limit 3s -o cargo-flambe-smoke.txt
-          grep -q '## Sample summary' cargo-flambe-smoke.txt
-          grep -q '## Top frames' cargo-flambe-smoke.txt
-          grep -q '## Raw folded stacks' cargo-flambe-smoke.txt
+          cargo flambe capture --manifest-path /tmp/flambe-smoke/Cargo.toml --dev --time-limit 3s
+          test -s flambe.folded
+          target/debug/flambe render
+          grep -q '# flambe text flamegraph' flambe.txt
+          target/debug/flambe summary | grep -q '## Top symbols'
+          target/debug/flambe query functions | grep -q 'function'
 
   linux-smoke:
     runs-on: ubuntu-latest
@@ -99,10 +103,12 @@ jobs:
       - name: Run flambe
         run: |
           set -euo pipefail
-          target/debug/flambe --event cpu-clock -o flambe-smoke.txt -- /bin/sh -c 'i=0; while [ $i -lt 1000000 ]; do i=$((i + 1)); done'
-          grep -q '## Sample summary' flambe-smoke.txt
-          grep -q '## Top frames' flambe-smoke.txt
-          grep -q '## Raw folded stacks' flambe-smoke.txt
+          target/debug/flambe capture --event cpu-clock -- /bin/sh -c 'i=0; while [ $i -lt 1000000 ]; do i=$((i + 1)); done'
+          test -s flambe.folded
+          target/debug/flambe render
+          grep -q '# flambe text flamegraph' flambe.txt
+          target/debug/flambe summary | grep -q '## Top symbols'
+          target/debug/flambe query functions | grep -q 'function'
       - name: Run cargo flambe
         run: |
           set -euo pipefail
@@ -118,7 +124,9 @@ jobs:
             '    println!("{value}");' \
             '}' \
             > /tmp/flambe-smoke/src/main.rs
-          cargo flambe --manifest-path /tmp/flambe-smoke/Cargo.toml --dev --event cpu-clock -o cargo-flambe-smoke.txt
-          grep -q '## Sample summary' cargo-flambe-smoke.txt
-          grep -q '## Top frames' cargo-flambe-smoke.txt
-          grep -q '## Raw folded stacks' cargo-flambe-smoke.txt
+          cargo flambe capture --manifest-path /tmp/flambe-smoke/Cargo.toml --dev --event cpu-clock
+          test -s flambe.folded
+          target/debug/flambe render
+          grep -q '# flambe text flamegraph' flambe.txt
+          target/debug/flambe summary | grep -q '## Top symbols'
+          target/debug/flambe query functions | grep -q 'function'

@@ -1,24 +1,15 @@
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, Subcommand};
+
+pub const DEFAULT_FOLDED: &str = "flambe.folded";
+pub const DEFAULT_TEXT_FLAMEGRAPH: &str = "flambe.txt";
 
 #[derive(Args, Debug, Clone)]
-pub struct ProfileOptions {
-    /// Output report path.
-    #[clap(short, long, default_value = "flambe.txt")]
+pub struct CaptureOptions {
+    /// Folded-stack output path.
+    #[clap(short, long, default_value = DEFAULT_FOLDED)]
     pub output: PathBuf,
-
-    /// Number of rows in each top section.
-    #[clap(long, default_value_t = 30)]
-    pub top: usize,
-
-    /// Number of raw folded stacks to include.
-    #[clap(long, default_value_t = 50)]
-    pub max_stacks: usize,
-
-    /// Minimum percentage shown in top sections.
-    #[clap(long, default_value_t = 0.5)]
-    pub min_percent: f64,
 
     /// Maximum xctrace capture duration, such as 10s or 1m.
     #[clap(long)]
@@ -49,9 +40,112 @@ pub struct ProfileOptions {
     pub post_process: Option<String>,
 }
 
-impl ProfileOptions {
+impl CaptureOptions {
     #[must_use]
     pub fn frequency(&self) -> u32 {
         self.frequency.unwrap_or(997)
     }
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RenderOptions {
+    /// Folded-stack input path.
+    #[clap(short, long, default_value = DEFAULT_FOLDED)]
+    pub input: PathBuf,
+
+    /// Text flamegraph output path.
+    #[clap(short, long, default_value = DEFAULT_TEXT_FLAMEGRAPH)]
+    pub output: PathBuf,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct SummaryOptions {
+    /// Folded-stack input path.
+    #[clap(short, long, default_value = DEFAULT_FOLDED)]
+    pub input: PathBuf,
+
+    /// Summary output path. Defaults to stdout.
+    #[clap(short, long)]
+    pub output: Option<PathBuf>,
+
+    /// Number of rows in each top section.
+    #[clap(long, default_value_t = 30)]
+    pub top: usize,
+
+    /// Number of folded stacks to include.
+    #[clap(long, default_value_t = 50)]
+    pub max_stacks: usize,
+
+    /// Minimum percentage shown in top sections.
+    #[clap(long, default_value_t = 0.5)]
+    pub min_percent: f64,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct QueryOptions {
+    /// Folded-stack input path.
+    #[clap(short, long, default_value = DEFAULT_FOLDED)]
+    pub input: PathBuf,
+
+    #[clap(subcommand)]
+    pub command: QueryCommand,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum QueryCommand {
+    /// Show inclusive and self time for matching functions.
+    Time(TimeQuery),
+
+    /// Show subtree(s) rooted at matching functions or paths.
+    Tree(TreeQuery),
+
+    /// Show exact folded-stack paths containing a match.
+    Paths(PathsQuery),
+
+    /// Show time per function across the whole profile.
+    Functions(FunctionsQuery),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct TimeQuery {
+    /// Function substring to match.
+    #[clap(long)]
+    pub symbol: String,
+
+    /// Match function names exactly.
+    #[clap(long)]
+    pub exact: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct TreeQuery {
+    /// Function or call-path substring to use as the subtree root.
+    #[clap(long = "from")]
+    pub root: String,
+
+    /// Match function names or call paths exactly.
+    #[clap(long)]
+    pub exact: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct PathsQuery {
+    /// Function substring that must appear in the stack.
+    #[clap(long)]
+    pub containing: String,
+
+    /// Match function names exactly.
+    #[clap(long)]
+    pub exact: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct FunctionsQuery {
+    /// Number of functions to show.
+    #[clap(long, default_value_t = 30)]
+    pub top: usize,
+
+    /// Minimum inclusive percentage shown.
+    #[clap(long, default_value_t = 0.5)]
+    pub min_percent: f64,
 }

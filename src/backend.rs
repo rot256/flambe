@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail};
 
-use crate::{cli::ProfileOptions, folded::FoldedStacks, workload::Workload};
+use crate::{cli::CaptureOptions, folded::FoldedStacks, workload::Workload};
 
 pub trait ProfilerBackend {
-    fn profile(&self, workload: Workload, options: &ProfileOptions) -> Result<FoldedStacks>;
+    fn profile(&self, workload: Workload, options: &CaptureOptions) -> Result<FoldedStacks>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -15,7 +15,7 @@ pub fn default_backend() -> DefaultBackend {
 }
 
 impl ProfilerBackend for DefaultBackend {
-    fn profile(&self, workload: Workload, options: &ProfileOptions) -> Result<FoldedStacks> {
+    fn profile(&self, workload: Workload, options: &CaptureOptions) -> Result<FoldedStacks> {
         profile_with_default_backend(workload, options)
     }
 }
@@ -24,7 +24,7 @@ impl ProfilerBackend for DefaultBackend {
 pub struct XctraceBackend;
 
 impl ProfilerBackend for XctraceBackend {
-    fn profile(&self, workload: Workload, options: &ProfileOptions) -> Result<FoldedStacks> {
+    fn profile(&self, workload: Workload, options: &CaptureOptions) -> Result<FoldedStacks> {
         profile_with_xctrace(workload, options)
     }
 }
@@ -32,7 +32,7 @@ impl ProfilerBackend for XctraceBackend {
 #[cfg(target_os = "macos")]
 fn profile_with_default_backend(
     workload: Workload,
-    options: &ProfileOptions,
+    options: &CaptureOptions,
 ) -> Result<FoldedStacks> {
     profile_with_xctrace(workload, options)
 }
@@ -40,7 +40,7 @@ fn profile_with_default_backend(
 #[cfg(target_os = "linux")]
 fn profile_with_default_backend(
     workload: Workload,
-    options: &ProfileOptions,
+    options: &CaptureOptions,
 ) -> Result<FoldedStacks> {
     linux::profile_with_perf(workload, options)
 }
@@ -48,18 +48,18 @@ fn profile_with_default_backend(
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn profile_with_default_backend(
     _workload: Workload,
-    _options: &ProfileOptions,
+    _options: &CaptureOptions,
 ) -> Result<FoldedStacks> {
     bail!("flambe only supports macOS xctrace and Linux perf backends")
 }
 
 #[cfg(target_os = "macos")]
-fn profile_with_xctrace(workload: Workload, options: &ProfileOptions) -> Result<FoldedStacks> {
+fn profile_with_xctrace(workload: Workload, options: &CaptureOptions) -> Result<FoldedStacks> {
     macos::profile_with_xctrace(workload, options)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn profile_with_xctrace(_workload: Workload, _options: &ProfileOptions) -> Result<FoldedStacks> {
+fn profile_with_xctrace(_workload: Workload, _options: &CaptureOptions) -> Result<FoldedStacks> {
     bail!("flambe v1 only supports the xctrace backend on macOS")
 }
 
@@ -133,12 +133,12 @@ mod macos {
     use tempfile::TempDir;
 
     use crate::{
-        backend::apply_post_process, cli::ProfileOptions, folded::FoldedStacks, workload::Workload,
+        backend::apply_post_process, cli::CaptureOptions, folded::FoldedStacks, workload::Workload,
     };
 
     pub fn profile_with_xctrace(
         workload: Workload,
-        options: &ProfileOptions,
+        options: &CaptureOptions,
     ) -> Result<FoldedStacks> {
         if options.frequency.is_some() && options.frequency() != 997 {
             bail!("xctrace does not support custom sampling frequency");
@@ -206,7 +206,7 @@ mod macos {
         }
     }
 
-    fn record(command: &[String], options: &ProfileOptions, trace_file: &Path) -> Result<()> {
+    fn record(command: &[String], options: &CaptureOptions, trace_file: &Path) -> Result<()> {
         let mut cmd = xctrace_command();
         cmd.arg("record")
             .arg("--template")
@@ -352,10 +352,10 @@ pub mod linux {
     use tempfile::TempDir;
 
     use crate::{
-        backend::apply_post_process, cli::ProfileOptions, folded::FoldedStacks, workload::Workload,
+        backend::apply_post_process, cli::CaptureOptions, folded::FoldedStacks, workload::Workload,
     };
 
-    pub fn profile_with_perf(workload: Workload, options: &ProfileOptions) -> Result<FoldedStacks> {
+    pub fn profile_with_perf(workload: Workload, options: &CaptureOptions) -> Result<FoldedStacks> {
         if options.time_limit.is_some() {
             bail!("--time-limit is only supported by the macOS xctrace backend");
         }
@@ -418,7 +418,7 @@ pub mod linux {
     fn record(
         perf: &Path,
         command: &[String],
-        options: &ProfileOptions,
+        options: &CaptureOptions,
         perf_data: &Path,
     ) -> Result<()> {
         let mut cmd = Command::new(perf);
@@ -436,7 +436,7 @@ pub mod linux {
         Ok(())
     }
 
-    fn script(perf: &Path, options: &ProfileOptions, perf_data: &Path) -> Result<Vec<u8>> {
+    fn script(perf: &Path, options: &CaptureOptions, perf_data: &Path) -> Result<Vec<u8>> {
         let mut cmd = Command::new(perf);
         cmd.arg("script").arg("--force");
         if options.no_inline {
@@ -460,7 +460,7 @@ pub mod linux {
     }
 
     #[must_use]
-    pub fn perf_record_args(options: &ProfileOptions, perf_data: &Path) -> Vec<String> {
+    pub fn perf_record_args(options: &CaptureOptions, perf_data: &Path) -> Vec<String> {
         let mut args = vec![
             "record".to_string(),
             "-F".to_string(),
@@ -522,16 +522,13 @@ pub mod linux {
     mod tests {
         use std::path::Path;
 
-        use crate::cli::ProfileOptions;
+        use crate::cli::CaptureOptions;
 
         use super::perf_record_args;
 
-        fn options() -> ProfileOptions {
-            ProfileOptions {
-                output: "flambe.txt".into(),
-                top: 30,
-                max_stacks: 50,
-                min_percent: 0.5,
+        fn options() -> CaptureOptions {
+            CaptureOptions {
+                output: "flambe.folded".into(),
                 time_limit: None,
                 frequency: Some(123),
                 event: Some("cpu-clock".to_string()),

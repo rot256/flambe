@@ -1,102 +1,33 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::{BufWriter, Write},
-    process::Command,
+    fs,
+    io::{self, Write as _},
+    path::Path,
 };
 
 use anyhow::{Context, Result};
 
 use crate::{
-    cli::ProfileOptions,
+    cli::{
+        FunctionsQuery, PathsQuery, QueryCommand, QueryOptions, SummaryOptions, TimeQuery,
+        TreeQuery,
+    },
     folded::{FoldedStack, FoldedStacks},
-    workload::{WorkloadMetadata, WorkloadSource},
 };
 
-pub fn write_report(
-    stacks: &FoldedStacks,
-    metadata: &WorkloadMetadata,
-    options: &ProfileOptions,
-) -> Result<()> {
-    let system = SystemMetadata::collect();
-    let report = render_report(stacks, metadata, options, &system);
-    let file = File::create(&options.output)
-        .with_context(|| format!("unable to create {}", options.output.display()))?;
-    let mut writer = BufWriter::new(file);
-    writer
-        .write_all(report.as_bytes())
-        .with_context(|| format!("unable to write {}", options.output.display()))
-}
-
-#[must_use]
-pub fn render_report(
-    stacks: &FoldedStacks,
-    metadata: &WorkloadMetadata,
-    options: &ProfileOptions,
-    system: &SystemMetadata,
-) -> String {
-    let model = ReportModel::from_stacks(stacks);
-    let mut out = String::new();
-
-    push_line(&mut out, "# flambe profile report");
-    push_line(&mut out, "");
-    push_metadata(&mut out, metadata, system);
-    push_summary(&mut out, &model);
-    push_warnings(&mut out, metadata, &model);
-    push_top_frames(
-        &mut out,
-        "## Top leaf frames (self samples)",
-        &model.self_frames,
-        model.total_samples,
-        options,
-    );
-    push_top_frames(
-        &mut out,
-        "## Top frames (inclusive samples)",
-        &model.inclusive_frames,
-        model.total_samples,
-        options,
-    );
-    push_top_stacks(&mut out, "## Top call paths", &model.sorted_stacks, options);
-    push_raw_stacks(&mut out, &model.sorted_stacks, options);
-
-    out
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SystemMetadata {
-    pub os: String,
-    pub arch: String,
-    pub rustc: Option<String>,
-    pub git_commit: Option<String>,
-    pub git_dirty: Option<bool>,
-}
-
-impl SystemMetadata {
-    #[must_use]
-    pub fn collect() -> Self {
-        Self {
-            os: std::env::consts::OS.to_string(),
-            arch: std::env::consts::ARCH.to_string(),
-            rustc: command_stdout("rustc", &["--version"]),
-            git_commit: command_stdout("git", &["rev-parse", "--short", "HEAD"]),
-            git_dirty: git_dirty(),
-        }
-    }
-}
-
 #[derive(Debug)]
-struct ReportModel {
+struct ProfileModel {
     total_samples: u64,
     unique_stacks: usize,
     max_depth: usize,
     unknown_frames: usize,
+    root: CallTreeNode,
     self_frames: Vec<FrameTotal>,
     inclusive_frames: Vec<FrameTotal>,
     sorted_stacks: Vec<FoldedStack>,
 }
 
-impl ReportModel {
+impl ProfileModel {
     fn from_stacks(stacks: &FoldedStacks) -> Self {
         let total_samples = stacks.stacks.iter().map(|stack| stack.samples).sum();
         let unique_stacks = stacks.stacks.len();
@@ -113,10 +44,13 @@ impl ReportModel {
             .filter(|frame| is_unknown_frame(frame))
             .count();
 
+        let mut root = CallTreeNode::root();
         let mut self_frames = BTreeMap::<String, u64>::new();
         let mut inclusive_frames = BTreeMap::<String, u64>::new();
 
         for stack in &stacks.stacks {
+            root.add_stack(stack);
+
             if let Some(leaf) = stack.frames.last() {
                 *self_frames.entry(leaf.clone()).or_default() += stack.samples;
             }
@@ -140,6 +74,7 @@ impl ReportModel {
             unique_stacks,
             max_depth,
             unknown_frames,
+            root,
             self_frames: sorted_frame_totals(self_frames),
             inclusive_frames: sorted_frame_totals(inclusive_frames),
             sorted_stacks,
@@ -147,66 +82,177 @@ impl ReportModel {
     }
 }
 
+#[derive(Debug, Clone)]
+struct CallTreeNode {
+    frame: Option<String>,
+    samples: u64,
+    self_samples: u64,
+    children: BTreeMap<String, CallTreeNode>,
+}
+
+impl CallTreeNode {
+    fn root() -> Self {
+        Self {
+            frame: None,
+            samples: 0,
+            self_samples: 0,
+            children: BTreeMap::new(),
+        }
+    }
+
+    fn child(frame: String) -> Self {
+        Self {
+            frame: Some(frame),
+            samples: 0,
+            self_samples: 0,
+            children: BTreeMap::new(),
+        }
+    }
+
+    fn add_stack(&mut self, stack: &FoldedStack) {
+        self.samples += stack.samples;
+        let mut node = self;
+        for frame in &stack.frames {
+            node = node
+                .children
+                .entry(frame.clone())
+                .or_insert_with(|| Self::child(frame.clone()));
+            node.samples += stack.samples;
+        }
+        node.self_samples += stack.samples;
+    }
+
+    fn sorted_children(&self) -> Vec<&CallTreeNode> {
+        let mut children = self.children.values().collect::<Vec<_>>();
+        children.sort_by(|left, right| {
+            right
+                .samples
+                .cmp(&left.samples)
+                .then_with(|| left.frame.cmp(&right.frame))
+        });
+        children
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FrameTotal {
     name: String,
-    samples: u64,
+    inclusive_samples: u64,
+    self_samples: u64,
+    path_count: usize,
 }
 
 fn sorted_frame_totals(frames: BTreeMap<String, u64>) -> Vec<FrameTotal> {
     let mut totals = frames
         .into_iter()
-        .map(|(name, samples)| FrameTotal { name, samples })
+        .map(|(name, inclusive_samples)| FrameTotal {
+            name,
+            inclusive_samples,
+            self_samples: 0,
+            path_count: 0,
+        })
         .collect::<Vec<_>>();
-    totals.sort_by(|left, right| {
-        right
-            .samples
-            .cmp(&left.samples)
-            .then_with(|| left.name.cmp(&right.name))
-    });
+    sort_frame_totals(&mut totals);
     totals
 }
 
-fn push_metadata(out: &mut String, metadata: &WorkloadMetadata, system: &SystemMetadata) {
-    push_line(out, "## Metadata");
-    push_line(out, &format!("source: {}", source_name(&metadata.source)));
-    push_line(out, &format!("command: {}", metadata.command_display));
-    push_line(out, &format!("os: {}", system.os));
-    push_line(out, &format!("arch: {}", system.arch));
-    if let Some(rustc) = &system.rustc {
-        push_line(out, &format!("rustc: {rustc}"));
-    }
-    if let Some(commit) = &system.git_commit {
-        push_line(out, &format!("git_commit: {commit}"));
-    }
-    if let Some(dirty) = system.git_dirty {
-        push_line(out, &format!("git_dirty: {dirty}"));
-    }
-
-    if let Some(cargo) = &metadata.cargo {
-        push_line(out, &format!("cargo_package: {}", cargo.package));
-        push_line(out, &format!("cargo_target: {}", cargo.target));
-        push_line(out, &format!("cargo_kind: {}", cargo.kind.join(",")));
-        push_line(out, &format!("cargo_profile: {}", cargo.profile));
-        if let Some(features) = &cargo.features {
-            push_line(out, &format!("cargo_features: {features}"));
-        }
-        push_line(
-            out,
-            &format!("cargo_no_default_features: {}", cargo.no_default_features),
-        );
-        if let Some(manifest_path) = &cargo.manifest_path {
-            push_line(out, &format!("cargo_manifest_path: {manifest_path}"));
-        }
-        if let Some(target_triple) = &cargo.target_triple {
-            push_line(out, &format!("cargo_target_triple: {target_triple}"));
-        }
-    }
-    push_line(out, "");
+fn sort_frame_totals(totals: &mut [FrameTotal]) {
+    totals.sort_by(|left, right| {
+        right
+            .inclusive_samples
+            .cmp(&left.inclusive_samples)
+            .then_with(|| right.self_samples.cmp(&left.self_samples))
+            .then_with(|| left.name.cmp(&right.name))
+    });
 }
 
-fn push_summary(out: &mut String, model: &ReportModel) {
-    push_line(out, "## Sample summary");
+#[must_use]
+pub fn render_text_flamegraph(stacks: &FoldedStacks) -> String {
+    let model = ProfileModel::from_stacks(stacks);
+    let mut out = String::new();
+
+    push_line(&mut out, "# flambe text flamegraph");
+    push_line(&mut out, "");
+    push_counters(&mut out, &model);
+    push_warnings(&mut out, &model);
+    push_line(&mut out, "samples  percent  self  self_percent  frame");
+    for child in model.root.sorted_children() {
+        push_tree_node(&mut out, child, model.total_samples, 0);
+    }
+
+    out
+}
+
+pub fn write_text_flamegraph(stacks: &FoldedStacks, output: impl AsRef<Path>) -> Result<()> {
+    let output = output.as_ref();
+    fs::write(output, render_text_flamegraph(stacks))
+        .with_context(|| format!("unable to write {}", output.display()))
+}
+
+#[must_use]
+pub fn render_summary(stacks: &FoldedStacks, options: &SummaryOptions) -> String {
+    let model = ProfileModel::from_stacks(stacks);
+    let mut out = String::new();
+
+    push_line(&mut out, "# flambe summary");
+    push_line(&mut out, "");
+    push_counters(&mut out, &model);
+    push_warnings(&mut out, &model);
+    push_top_frames(
+        &mut out,
+        "## Top leaf frames (self samples)",
+        &self_frame_totals(&model),
+        model.total_samples,
+        options,
+        FrameMetric::SelfSamples,
+    );
+    push_top_frames(
+        &mut out,
+        "## Top symbols (inclusive samples)",
+        &model.inclusive_frames,
+        model.total_samples,
+        options,
+        FrameMetric::InclusiveSamples,
+    );
+    push_top_stacks(
+        &mut out,
+        "## Top exact call paths",
+        &model.sorted_stacks,
+        options,
+    );
+    push_raw_stacks(&mut out, &model.sorted_stacks, options);
+
+    out
+}
+
+pub fn write_summary(stacks: &FoldedStacks, options: &SummaryOptions) -> Result<()> {
+    let summary = render_summary(stacks, options);
+    if let Some(output) = &options.output {
+        fs::write(output, summary).with_context(|| format!("unable to write {}", output.display()))
+    } else {
+        io::stdout()
+            .write_all(summary.as_bytes())
+            .context("unable to write summary to stdout")
+    }
+}
+
+#[must_use]
+pub fn render_query(stacks: &FoldedStacks, options: &QueryOptions) -> String {
+    match &options.command {
+        QueryCommand::Time(query) => render_time_query(stacks, query),
+        QueryCommand::Tree(query) => render_tree_query(stacks, query),
+        QueryCommand::Paths(query) => render_paths_query(stacks, query),
+        QueryCommand::Functions(query) => render_functions_query(stacks, query),
+    }
+}
+
+pub fn write_query(stacks: &FoldedStacks, options: &QueryOptions) -> Result<()> {
+    io::stdout()
+        .write_all(render_query(stacks, options).as_bytes())
+        .context("unable to write query output to stdout")
+}
+
+fn push_counters(out: &mut String, model: &ProfileModel) {
     push_line(out, &format!("total_samples: {}", model.total_samples));
     push_line(out, &format!("unique_stacks: {}", model.unique_stacks));
     push_line(out, &format!("max_stack_depth: {}", model.max_depth));
@@ -217,26 +263,67 @@ fn push_summary(out: &mut String, model: &ReportModel) {
     push_line(out, "");
 }
 
-fn push_warnings(out: &mut String, metadata: &WorkloadMetadata, model: &ReportModel) {
-    push_line(out, "## Warnings");
-    let mut warnings = metadata.warnings.clone();
+fn push_warnings(out: &mut String, model: &ProfileModel) {
+    let mut warnings = Vec::new();
     if model.total_samples < 20 {
-        warnings.push(
-            "low sample count; profile may be too short to rank hot paths reliably".to_string(),
-        );
+        warnings.push("low sample count; profile may be too short to rank hot paths reliably");
     }
     if model.unknown_frames > 0 {
-        warnings.push("unknown frames were present; symbolication may be incomplete".to_string());
+        warnings.push("unknown frames were present; symbolication may be incomplete");
     }
 
     if warnings.is_empty() {
-        push_line(out, "none");
-    } else {
-        for warning in warnings {
-            push_line(out, &format!("- {warning}"));
-        }
+        return;
+    }
+
+    push_line(out, "## Warnings");
+    for warning in warnings {
+        push_line(out, &format!("- {warning}"));
     }
     push_line(out, "");
+}
+
+fn push_tree_node(out: &mut String, node: &CallTreeNode, total_samples: u64, depth: usize) {
+    let Some(frame) = &node.frame else {
+        return;
+    };
+    let indent = "  ".repeat(depth);
+    push_line(
+        out,
+        &format!(
+            "{}{}  {:.2}%  {}  {:.2}%  {}",
+            indent,
+            node.samples,
+            percent(node.samples, total_samples),
+            node.self_samples,
+            percent(node.self_samples, total_samples),
+            frame
+        ),
+    );
+    for child in node.sorted_children() {
+        push_tree_node(out, child, total_samples, depth + 1);
+    }
+}
+
+fn self_frame_totals(model: &ProfileModel) -> Vec<FrameTotal> {
+    let mut totals = model
+        .self_frames
+        .iter()
+        .map(|frame| FrameTotal {
+            name: frame.name.clone(),
+            inclusive_samples: frame.inclusive_samples,
+            self_samples: frame.inclusive_samples,
+            path_count: 0,
+        })
+        .collect::<Vec<_>>();
+    sort_frame_totals(&mut totals);
+    totals
+}
+
+#[derive(Clone, Copy)]
+enum FrameMetric {
+    InclusiveSamples,
+    SelfSamples,
 }
 
 fn push_top_frames(
@@ -244,7 +331,8 @@ fn push_top_frames(
     title: &str,
     frames: &[FrameTotal],
     total_samples: u64,
-    options: &ProfileOptions,
+    options: &SummaryOptions,
+    metric: FrameMetric,
 ) {
     push_line(out, title);
     push_line(out, "rank  samples  percent  frame");
@@ -252,15 +340,16 @@ fn push_top_frames(
     let mut rank = 1usize;
     for frame in frames
         .iter()
-        .filter(|frame| percent(frame.samples, total_samples) >= options.min_percent)
+        .filter(|frame| percent(frame_samples(frame, metric), total_samples) >= options.min_percent)
         .take(options.top)
     {
+        let samples = frame_samples(frame, metric);
         push_line(
             out,
             &format!(
                 "{rank}  {}  {:.2}%  {}",
-                frame.samples,
-                percent(frame.samples, total_samples),
+                samples,
+                percent(samples, total_samples),
                 frame.name
             ),
         );
@@ -273,11 +362,18 @@ fn push_top_frames(
     push_line(out, "");
 }
 
+fn frame_samples(frame: &FrameTotal, metric: FrameMetric) -> u64 {
+    match metric {
+        FrameMetric::InclusiveSamples => frame.inclusive_samples,
+        FrameMetric::SelfSamples => frame.self_samples,
+    }
+}
+
 fn push_top_stacks(
     out: &mut String,
     title: &str,
     stacks: &[FoldedStack],
-    options: &ProfileOptions,
+    options: &SummaryOptions,
 ) {
     let total_samples = stacks.iter().map(|stack| stack.samples).sum();
     push_line(out, title);
@@ -307,8 +403,8 @@ fn push_top_stacks(
     push_line(out, "");
 }
 
-fn push_raw_stacks(out: &mut String, stacks: &[FoldedStack], options: &ProfileOptions) {
-    push_line(out, "## Raw folded stacks");
+fn push_raw_stacks(out: &mut String, stacks: &[FoldedStack], options: &SummaryOptions) {
+    push_line(out, "## Folded stacks");
     for stack in stacks.iter().take(options.max_stacks) {
         push_line(
             out,
@@ -319,17 +415,222 @@ fn push_raw_stacks(out: &mut String, stacks: &[FoldedStack], options: &ProfileOp
         push_line(
             out,
             &format!(
-                "... truncated {} stacks",
+                "... truncated {} stacks; rerun with --max-stacks N for complete folded stacks",
                 stacks.len().saturating_sub(options.max_stacks)
             ),
         );
     }
 }
 
-fn source_name(source: &WorkloadSource) -> &'static str {
-    match source {
-        WorkloadSource::Cargo => "cargo",
-        WorkloadSource::Command => "command",
+fn render_time_query(stacks: &FoldedStacks, query: &TimeQuery) -> String {
+    let model = ProfileModel::from_stacks(stacks);
+    let mut matches = matching_function_totals(stacks, &query.symbol, query.exact);
+    sort_frame_totals(&mut matches);
+
+    let mut out = String::new();
+    push_line(&mut out, "function time");
+    push_line(
+        &mut out,
+        "inclusive  inclusive_percent  self  self_percent  paths  function",
+    );
+    for frame in matches {
+        push_line(
+            &mut out,
+            &format!(
+                "{}  {:.2}%  {}  {:.2}%  {}  {}",
+                frame.inclusive_samples,
+                percent(frame.inclusive_samples, model.total_samples),
+                frame.self_samples,
+                percent(frame.self_samples, model.total_samples),
+                frame.path_count,
+                frame.name
+            ),
+        );
+    }
+    if out.lines().count() == 2 {
+        push_line(&mut out, "none");
+    }
+    out
+}
+
+fn render_tree_query(stacks: &FoldedStacks, query: &TreeQuery) -> String {
+    let model = ProfileModel::from_stacks(stacks);
+    let mut matches = Vec::new();
+    let pattern = query.root.replace(';', " -> ");
+    let match_path = pattern.contains("->");
+    collect_matching_nodes(
+        &model.root,
+        &mut Vec::new(),
+        &pattern,
+        query.exact,
+        match_path,
+        &mut matches,
+    );
+
+    let mut out = String::new();
+    if matches.is_empty() {
+        push_line(&mut out, "none");
+        return out;
+    }
+
+    for (path, node) in matches {
+        push_line(&mut out, &format!("path: {}", path.join(" -> ")));
+        push_line(&mut out, "samples  percent  self  self_percent  frame");
+        push_tree_node(&mut out, node, model.total_samples, 0);
+        push_line(&mut out, "");
+    }
+    out
+}
+
+fn render_paths_query(stacks: &FoldedStacks, query: &PathsQuery) -> String {
+    let model = ProfileModel::from_stacks(stacks);
+    let mut out = String::new();
+    push_line(&mut out, "samples  percent  stack");
+
+    let mut count = 0usize;
+    for stack in model.sorted_stacks.iter().filter(|stack| {
+        stack
+            .frames
+            .iter()
+            .any(|frame| matches_text(frame, &query.containing, query.exact))
+    }) {
+        push_line(
+            &mut out,
+            &format!(
+                "{}  {:.2}%  {}",
+                stack.samples,
+                percent(stack.samples, model.total_samples),
+                stack.frames.join(" -> ")
+            ),
+        );
+        count += 1;
+    }
+
+    if count == 0 {
+        push_line(&mut out, "none");
+    }
+    out
+}
+
+fn render_functions_query(stacks: &FoldedStacks, query: &FunctionsQuery) -> String {
+    let model = ProfileModel::from_stacks(stacks);
+    let self_by_name = self_by_name(&model);
+    let mut functions = model
+        .inclusive_frames
+        .iter()
+        .map(|frame| FrameTotal {
+            name: frame.name.clone(),
+            inclusive_samples: frame.inclusive_samples,
+            self_samples: self_by_name.get(&frame.name).copied().unwrap_or_default(),
+            path_count: 0,
+        })
+        .collect::<Vec<_>>();
+    sort_frame_totals(&mut functions);
+
+    let mut out = String::new();
+    push_line(
+        &mut out,
+        "rank  inclusive  inclusive_percent  self  self_percent  function",
+    );
+    let mut rank = 1usize;
+    for frame in functions
+        .iter()
+        .filter(|frame| percent(frame.inclusive_samples, model.total_samples) >= query.min_percent)
+        .take(query.top)
+    {
+        push_line(
+            &mut out,
+            &format!(
+                "{rank}  {}  {:.2}%  {}  {:.2}%  {}",
+                frame.inclusive_samples,
+                percent(frame.inclusive_samples, model.total_samples),
+                frame.self_samples,
+                percent(frame.self_samples, model.total_samples),
+                frame.name
+            ),
+        );
+        rank += 1;
+    }
+    if rank == 1 {
+        push_line(&mut out, "none");
+    }
+    out
+}
+
+fn matching_function_totals(stacks: &FoldedStacks, pattern: &str, exact: bool) -> Vec<FrameTotal> {
+    let mut inclusive = BTreeMap::<String, u64>::new();
+    let mut self_samples = BTreeMap::<String, u64>::new();
+    let mut path_counts = BTreeMap::<String, usize>::new();
+
+    for stack in &stacks.stacks {
+        let matching_frames = stack
+            .frames
+            .iter()
+            .filter(|frame| matches_text(frame, pattern, exact))
+            .collect::<BTreeSet<_>>();
+        for frame in matching_frames {
+            *inclusive.entry(frame.clone()).or_default() += stack.samples;
+            *path_counts.entry(frame.clone()).or_default() += 1;
+        }
+
+        if let Some(leaf) = stack.frames.last()
+            && matches_text(leaf, pattern, exact)
+        {
+            *self_samples.entry(leaf.clone()).or_default() += stack.samples;
+        }
+    }
+
+    inclusive
+        .into_iter()
+        .map(|(name, inclusive_samples)| FrameTotal {
+            self_samples: self_samples.get(&name).copied().unwrap_or_default(),
+            path_count: path_counts.get(&name).copied().unwrap_or_default(),
+            name,
+            inclusive_samples,
+        })
+        .collect()
+}
+
+fn collect_matching_nodes<'a>(
+    node: &'a CallTreeNode,
+    path: &mut Vec<String>,
+    pattern: &str,
+    exact: bool,
+    match_path: bool,
+    matches: &mut Vec<(Vec<String>, &'a CallTreeNode)>,
+) {
+    if let Some(frame) = &node.frame {
+        path.push(frame.clone());
+        let joined = path.join(" -> ");
+        if matches_text(frame, pattern, exact)
+            || (match_path && matches_text(&joined, pattern, exact))
+        {
+            matches.push((path.clone(), node));
+        }
+    }
+
+    for child in node.sorted_children() {
+        collect_matching_nodes(child, path, pattern, exact, match_path, matches);
+    }
+
+    if node.frame.is_some() {
+        path.pop();
+    }
+}
+
+fn self_by_name(model: &ProfileModel) -> BTreeMap<String, u64> {
+    model
+        .self_frames
+        .iter()
+        .map(|frame| (frame.name.clone(), frame.inclusive_samples))
+        .collect()
+}
+
+fn matches_text(value: &str, pattern: &str, exact: bool) -> bool {
+    if exact {
+        value == pattern
+    } else {
+        value.contains(pattern)
     }
 }
 
@@ -350,95 +651,140 @@ fn push_line(out: &mut String, line: &str) {
     out.push('\n');
 }
 
-fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8(output.stdout).ok()?;
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-fn git_dirty() -> Option<bool> {
-    let output = Command::new("git")
-        .args(["status", "--porcelain"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(!output.stdout.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use crate::{
-        cli::ProfileOptions,
+        cli::{
+            FunctionsQuery, PathsQuery, QueryCommand, QueryOptions, SummaryOptions, TimeQuery,
+            TreeQuery,
+        },
         folded::FoldedStacks,
-        report::{SystemMetadata, render_report},
-        workload::{WorkloadMetadata, WorkloadSource},
+        report::{render_query, render_summary, render_text_flamegraph},
     };
 
-    fn options() -> ProfileOptions {
-        ProfileOptions {
-            output: PathBuf::from("flambe.txt"),
+    fn stacks() -> FoldedStacks {
+        FoldedStacks::from_folded_text("main;parse;hash 30\nmain;parse;alloc 10\nmain;write 10\n")
+    }
+
+    fn summary_options() -> SummaryOptions {
+        SummaryOptions {
+            input: PathBuf::from("flambe.folded"),
+            output: None,
             top: 3,
             max_stacks: 2,
             min_percent: 1.0,
-            time_limit: None,
-            frequency: None,
-            event: None,
-            no_inline: false,
-            keep_raw: false,
-            verbose: false,
-            post_process: None,
-        }
-    }
-
-    fn metadata() -> WorkloadMetadata {
-        WorkloadMetadata {
-            source: WorkloadSource::Command,
-            command_display: "./demo".to_string(),
-            cargo: None,
-            warnings: Vec::new(),
-        }
-    }
-
-    fn system() -> SystemMetadata {
-        SystemMetadata {
-            os: "test-os".to_string(),
-            arch: "test-arch".to_string(),
-            rustc: Some("rustc test".to_string()),
-            git_commit: Some("abc123".to_string()),
-            git_dirty: Some(false),
         }
     }
 
     #[test]
-    fn renders_top_self_inclusive_and_raw_stacks() {
-        let stacks = FoldedStacks::from_folded_text(
-            "main;parse;hash 30\nmain;parse;alloc 10\nmain;write 10\n",
-        );
-        let report = render_report(&stacks, &metadata(), &options(), &system());
+    fn renders_full_text_flamegraph_tree() {
+        let report = render_text_flamegraph(&stacks());
 
+        assert!(report.contains("# flambe text flamegraph"));
         assert!(report.contains("total_samples: 50"));
+        assert!(report.contains("50  100.00%  0  0.00%  main"));
+        assert!(report.contains("  40  80.00%  0  0.00%  parse"));
+        assert!(report.contains("    30  60.00%  30  60.00%  hash"));
+        assert!(!report.contains("## Metadata"));
+        assert!(!report.contains("## Top leaf frames"));
+    }
+
+    #[test]
+    fn repeated_frame_names_under_different_parents_stay_separate() {
+        let stacks = FoldedStacks::from_folded_text("root;a;same 3\nroot;b;same 2\n");
+        let report = render_text_flamegraph(&stacks);
+
+        assert!(report.contains("  3  60.00%  0  0.00%  a"));
+        assert!(report.contains("    3  60.00%  3  60.00%  same"));
+        assert!(report.contains("  2  40.00%  0  0.00%  b"));
+        assert!(report.contains("    2  40.00%  2  40.00%  same"));
+    }
+
+    #[test]
+    fn renders_summary_tables() {
+        let report = render_summary(&stacks(), &summary_options());
+
+        assert!(report.contains("# flambe summary"));
+        assert!(report.contains("## Top leaf frames (self samples)"));
         assert!(report.contains("1  30  60.00%  hash"));
+        assert!(report.contains("## Top symbols (inclusive samples)"));
         assert!(report.contains("1  50  100.00%  main"));
-        assert!(report.contains("main;parse;hash 30"));
+        assert!(report.contains("## Top exact call paths"));
         assert!(report.contains("... truncated 1 stacks"));
+    }
+
+    #[test]
+    fn query_functions_reports_time_per_function() {
+        let query = QueryOptions {
+            input: PathBuf::from("flambe.folded"),
+            command: QueryCommand::Functions(FunctionsQuery {
+                top: 10,
+                min_percent: 0.0,
+            }),
+        };
+        let report = render_query(&stacks(), &query);
+
+        assert!(
+            report.contains("rank  inclusive  inclusive_percent  self  self_percent  function")
+        );
+        assert!(report.contains("1  50  100.00%  0  0.00%  main"));
+        assert!(report.contains("2  40  80.00%  0  0.00%  parse"));
+        assert!(report.contains("3  30  60.00%  30  60.00%  hash"));
+    }
+
+    #[test]
+    fn query_time_reports_matching_symbol() {
+        let query = QueryOptions {
+            input: PathBuf::from("flambe.folded"),
+            command: QueryCommand::Time(TimeQuery {
+                symbol: "parse".to_string(),
+                exact: true,
+            }),
+        };
+        let report = render_query(&stacks(), &query);
+
+        assert!(report.contains("40  80.00%  0  0.00%  2  parse"));
+    }
+
+    #[test]
+    fn query_tree_reports_matching_subtree() {
+        let query = QueryOptions {
+            input: PathBuf::from("flambe.folded"),
+            command: QueryCommand::Tree(TreeQuery {
+                root: "parse".to_string(),
+                exact: false,
+            }),
+        };
+        let report = render_query(&stacks(), &query);
+
+        assert!(report.contains("path: main -> parse"));
+        assert!(report.contains("40  80.00%  0  0.00%  parse"));
+        assert!(report.contains("  30  60.00%  30  60.00%  hash"));
+        assert_eq!(report.matches("path:").count(), 1);
+    }
+
+    #[test]
+    fn query_paths_reports_matching_stacks() {
+        let query = QueryOptions {
+            input: PathBuf::from("flambe.folded"),
+            command: QueryCommand::Paths(PathsQuery {
+                containing: "parse".to_string(),
+                exact: true,
+            }),
+        };
+        let report = render_query(&stacks(), &query);
+
+        assert!(report.contains("30  60.00%  main -> parse -> hash"));
+        assert!(report.contains("10  20.00%  main -> parse -> alloc"));
+        assert!(!report.contains("main -> write"));
     }
 
     #[test]
     fn warns_on_low_samples_and_unknown_frames() {
         let stacks = FoldedStacks::from_folded_text("main;?? 1\n");
-        let report = render_report(&stacks, &metadata(), &options(), &system());
+        let report = render_text_flamegraph(&stacks);
 
         assert!(report.contains("low sample count"));
         assert!(report.contains("unknown frames were present"));

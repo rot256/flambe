@@ -4,29 +4,83 @@
 
 # flambe
 
-`flambe` is a cargo-flamegraph-style profiler wrapper that writes text reports
-for agents and humans instead of SVG flamegraphs.
+`flambe` captures profiler samples as folded stacks and lets agents or humans
+render, summarize, and query those samples without rerunning the workload.
 
 ```bash
-cargo flambe --bin my-binary -- --arg value
-flambe -- ./target/release/my-binary
+flambe capture -- ./target/release/my-binary
+flambe render
+flambe summary
+flambe query functions
 ```
 
-The report is written to `flambe.txt` by default and contains:
-
-- workload and environment metadata
-- warnings about low sample counts or missing symbols
-- top leaf frames by self samples
-- top frames by inclusive samples
-- top call paths
-- capped raw folded stacks for exact agent inspection
-
-Useful options:
+For Cargo targets:
 
 ```bash
-cargo flambe --bin my-binary --time-limit 10s --top 40 -o profile.txt
-flambe --keep-raw --max-stacks 100 -- ./target/release/my-binary
+cargo flambe capture --bin my-binary -- --arg value
 ```
 
-Raw artifacts are deleted after a successful run unless `--keep-raw` is set.
-When kept, they are written below `.flambe/`.
+## Artifacts
+
+`flambe capture` writes complete folded stacks to `flambe.folded` by default.
+That file is the reusable sample artifact for every analysis command.
+
+`flambe render` reads `flambe.folded` and writes a full text flamegraph to
+`flambe.txt` by default:
+
+```text
+# flambe text flamegraph
+
+total_samples: 50
+unique_stacks: 3
+max_stack_depth: 3
+unknown_frame_occurrences: 0
+
+samples  percent  self  self_percent  frame
+50  100.00%  0  0.00%  main
+  40  80.00%  0  0.00%  parse
+    30  60.00%  30  60.00%  hash
+    10  20.00%  10  20.00%  alloc
+  10  20.00%  10  20.00%  write
+```
+
+Override paths with `-i` and `-o`:
+
+```bash
+flambe capture -o profile.folded -- ./target/release/my-binary
+flambe render -i profile.folded -o profile.txt
+flambe summary -i profile.folded -o summary.txt
+flambe query -i profile.folded functions
+```
+
+## Commands
+
+`capture` runs the platform profiler and writes folded stacks. Raw backend
+artifacts are deleted after a successful run unless `--keep-raw` is set; when
+kept, they are written below `.flambe/`.
+
+Useful capture options:
+
+```bash
+flambe capture --time-limit 10s -- ./target/release/my-binary
+flambe capture --event cpu-clock -- ./target/release/my-binary
+```
+
+`render` writes the full unpruned prefix-aggregated text flamegraph.
+
+`summary` prints compact hotspot tables to stdout unless `-o` is provided. It
+includes top leaf frames by self samples, top symbols by inclusive samples, top
+exact call paths, and a capped folded-stack appendix. `--top`,
+`--min-percent`, and `--max-stacks` affect only summary output.
+
+`query` answers targeted questions over `flambe.folded`:
+
+```bash
+flambe query functions
+flambe query time --symbol parse
+flambe query tree --from parse
+flambe query paths --containing parse
+```
+
+Query matching defaults to substring matching. Add `--exact` to match complete
+function names or paths.

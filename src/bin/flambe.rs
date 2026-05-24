@@ -1,20 +1,39 @@
 use anyhow::{Result, anyhow};
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use flambe::{
     backend::{ProfilerBackend, default_backend},
-    cli::ProfileOptions,
-    report::write_report,
+    cli::{CaptureOptions, QueryOptions, RenderOptions, SummaryOptions},
+    folded::FoldedStacks,
+    report::{write_query, write_summary, write_text_flamegraph},
     workload::{Workload, WorkloadMetadata, WorkloadSource},
 };
 
 #[derive(Debug, Parser)]
-#[clap(
-    version,
-    about = "Generate text profiler reports for agents and humans"
-)]
+#[clap(version, about = "Capture and explore text flamegraphs")]
 struct Opt {
+    #[clap(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Capture folded stacks from a command.
+    Capture(CaptureCommand),
+
+    /// Render the full text flamegraph from folded stacks.
+    Render(RenderOptions),
+
+    /// Render compact hotspot summary tables.
+    Summary(SummaryOptions),
+
+    /// Explore captured samples.
+    Query(QueryOptions),
+}
+
+#[derive(Debug, Args)]
+struct CaptureCommand {
     #[clap(flatten)]
-    profile: ProfileOptions,
+    options: CaptureOptions,
 
     #[clap(last = true)]
     trailing_arguments: Vec<String>,
@@ -22,13 +41,22 @@ struct Opt {
 
 fn main() -> Result<()> {
     let opt = Opt::parse();
-    if opt.trailing_arguments.is_empty() {
-        return Err(anyhow!("no workload given to profile"));
+    match opt.command {
+        Command::Capture(capture) => capture_command(capture),
+        Command::Render(render) => render_command(render),
+        Command::Summary(summary) => summary_command(summary),
+        Command::Query(query) => query_command(query),
+    }
+}
+
+fn capture_command(capture: CaptureCommand) -> Result<()> {
+    if capture.trailing_arguments.is_empty() {
+        return Err(anyhow!("no workload given to capture"));
     }
 
-    let command_display = Workload::command_for_display(&opt.trailing_arguments);
+    let command_display = Workload::command_for_display(&capture.trailing_arguments);
     let workload = Workload {
-        command: opt.trailing_arguments,
+        command: capture.trailing_arguments,
         metadata: WorkloadMetadata {
             source: WorkloadSource::Command,
             command_display,
@@ -38,8 +66,25 @@ fn main() -> Result<()> {
     };
 
     let backend = default_backend();
-    let stacks = backend.profile(workload.clone(), &opt.profile)?;
-    write_report(&stacks, &workload.metadata, &opt.profile)?;
-    println!("writing report to {:?}", opt.profile.output);
+    let stacks = backend.profile(workload, &capture.options)?;
+    stacks.write_to_path(&capture.options.output)?;
+    println!("writing folded stacks to {:?}", capture.options.output);
     Ok(())
+}
+
+fn render_command(render: RenderOptions) -> Result<()> {
+    let stacks = FoldedStacks::from_path(&render.input)?;
+    write_text_flamegraph(&stacks, &render.output)?;
+    println!("writing text flamegraph to {:?}", render.output);
+    Ok(())
+}
+
+fn summary_command(summary: SummaryOptions) -> Result<()> {
+    let stacks = FoldedStacks::from_path(&summary.input)?;
+    write_summary(&stacks, &summary)
+}
+
+fn query_command(query: QueryOptions) -> Result<()> {
+    let stacks = FoldedStacks::from_path(&query.input)?;
+    write_query(&stacks, &query)
 }

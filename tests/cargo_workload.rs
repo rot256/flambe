@@ -2,17 +2,14 @@ use std::{fs, path::PathBuf};
 
 use flambe::{
     cargo_cmd::{CargoOptions, resolve_workload},
-    cli::ProfileOptions,
+    cli::CaptureOptions,
     workload::WorkloadSource,
 };
 use tempfile::TempDir;
 
-fn profile_options(output: PathBuf) -> ProfileOptions {
-    ProfileOptions {
+fn capture_options(output: PathBuf) -> CaptureOptions {
+    CaptureOptions {
         output,
-        top: 30,
-        max_stacks: 50,
-        min_percent: 0.5,
         time_limit: None,
         frequency: None,
         event: None,
@@ -67,7 +64,7 @@ fn resolves_binary_workload_from_manifest_path() {
         features: None,
         no_default_features: false,
         release: false,
-        profile_options: profile_options(dir.path().join("profile.txt")),
+        capture_options: capture_options(dir.path().join("profile.txt")),
         trailing_arguments: vec!["--demo".to_string()],
     };
 
@@ -110,7 +107,7 @@ fn resolves_binary_workload_from_symlinked_manifest_path() {
         features: None,
         no_default_features: false,
         release: false,
-        profile_options: profile_options(dir.path().join("profile.txt")),
+        capture_options: capture_options(dir.path().join("profile.txt")),
         trailing_arguments: Vec::new(),
     };
 

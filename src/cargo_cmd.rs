@@ -8,7 +8,7 @@ use cargo_metadata::{Artifact, ArtifactDebuginfo, Message, MetadataCommand, Pack
 use clap::Args;
 
 use crate::{
-    cli::ProfileOptions,
+    cli::CaptureOptions,
     workload::{CargoWorkloadMetadata, Workload, WorkloadMetadata, WorkloadSource},
 };
 
@@ -82,7 +82,7 @@ pub struct CargoOptions {
     pub release: bool,
 
     #[clap(flatten)]
-    pub profile_options: ProfileOptions,
+    pub capture_options: CaptureOptions,
 
     /// Trailing arguments passed to the binary being profiled.
     #[clap(last = true)]
@@ -185,7 +185,7 @@ fn build(opt: &CargoOptions, kind: Vec<TargetKind>) -> Result<Vec<Artifact>> {
     append_build_target_args(&mut cmd, opt, &kind);
     cmd.arg("--message-format=json-render-diagnostics");
 
-    if opt.profile_options.verbose {
+    if opt.capture_options.verbose {
         eprintln!("build command: {cmd:?}");
     }
 

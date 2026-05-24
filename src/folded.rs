@@ -1,3 +1,10 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoldedStack {
     pub frames: Vec<String>,
@@ -10,6 +17,19 @@ pub struct FoldedStacks {
 }
 
 impl FoldedStacks {
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("unable to read {}", path.display()))?;
+        Ok(Self::from_folded_text(&text))
+    }
+
+    pub fn write_to_path(&self, path: impl Into<PathBuf>) -> Result<()> {
+        let path = path.into();
+        fs::write(&path, self.to_folded_text())
+            .with_context(|| format!("unable to write {}", path.display()))
+    }
+
     #[must_use]
     pub fn from_folded_text(text: &str) -> Self {
         let stacks = text

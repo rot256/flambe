@@ -8,18 +8,20 @@ use assert_cmd::Command as AssertCommand;
 use predicates::prelude::*;
 
 #[test]
-fn standalone_xctrace_smoke_report_contains_agent_sections() {
+fn standalone_xctrace_smoke_capture_render_summary_query() {
     if !require_xctrace_smoke() {
         return;
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let report = dir.path().join("flambe-smoke.txt");
+    let folded = dir.path().join("flambe.folded");
+    let report = dir.path().join("flambe.txt");
     let mut cmd = AssertCommand::cargo_bin("flambe").expect("binary exists");
-    cmd.arg("--time-limit")
+    cmd.arg("capture")
+        .arg("--time-limit")
         .arg("3s")
         .arg("-o")
-        .arg(&report)
+        .arg(&folded)
         .arg("--")
         .arg("/bin/sh")
         .arg("-c")
@@ -27,19 +29,52 @@ fn standalone_xctrace_smoke_report_contains_agent_sections() {
 
     cmd.assert()
         .success()
-        .stdout(predicate::str::contains("writing report"));
+        .stdout(predicate::str::contains("writing folded stacks"));
 
-    assert_report_sections(&report);
+    assert!(folded.exists());
+
+    AssertCommand::cargo_bin("flambe")
+        .expect("binary exists")
+        .arg("render")
+        .arg("-i")
+        .arg(&folded)
+        .arg("-o")
+        .arg(&report)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("writing text flamegraph"));
+
+    AssertCommand::cargo_bin("flambe")
+        .expect("binary exists")
+        .arg("summary")
+        .arg("-i")
+        .arg(&folded)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("## Top symbols"));
+
+    AssertCommand::cargo_bin("flambe")
+        .expect("binary exists")
+        .arg("query")
+        .arg("-i")
+        .arg(&folded)
+        .arg("functions")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("function"));
+
+    assert_render_sections(&report);
 }
 
 #[test]
-fn cargo_xctrace_smoke_report_contains_agent_sections() {
+fn cargo_xctrace_smoke_capture_render_summary_query() {
     if !require_xctrace_smoke() {
         return;
     }
 
     let dir = fixture_crate();
-    let report = dir.path().join("cargo-flambe-smoke.txt");
+    let folded = dir.path().join("flambe.folded");
+    let report = dir.path().join("flambe.txt");
     let cargo_flambe = assert_cmd::cargo::cargo_bin("cargo-flambe");
     let bin_dir = cargo_flambe.parent().expect("cargo-flambe has parent dir");
     let path = path_with_prefix(bin_dir);
@@ -48,17 +83,42 @@ fn cargo_xctrace_smoke_report_contains_agent_sections() {
     cmd.current_dir(dir.path())
         .env("PATH", path)
         .arg("flambe")
+        .arg("capture")
         .arg("--dev")
         .arg("--time-limit")
         .arg("3s")
         .arg("-o")
-        .arg(&report);
+        .arg(&folded);
 
     cmd.assert()
         .success()
-        .stdout(predicate::str::contains("writing report"));
+        .stdout(predicate::str::contains("writing folded stacks"));
 
-    assert_report_sections(&report);
+    assert!(folded.exists());
+
+    AssertCommand::cargo_bin("flambe")
+        .expect("binary exists")
+        .current_dir(dir.path())
+        .arg("render")
+        .assert()
+        .success();
+    AssertCommand::cargo_bin("flambe")
+        .expect("binary exists")
+        .current_dir(dir.path())
+        .arg("summary")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("## Top symbols"));
+    AssertCommand::cargo_bin("flambe")
+        .expect("binary exists")
+        .current_dir(dir.path())
+        .arg("query")
+        .arg("functions")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("function"));
+
+    assert_render_sections(&report);
 }
 
 fn require_xctrace_smoke() -> bool {
@@ -121,9 +181,9 @@ fn path_with_prefix(prefix: &Path) -> String {
         .into_owned()
 }
 
-fn assert_report_sections(report: &Path) {
+fn assert_render_sections(report: &Path) {
     let contents = fs::read_to_string(report).expect("report");
-    assert!(contents.contains("## Sample summary"));
-    assert!(contents.contains("## Top frames"));
-    assert!(contents.contains("## Raw folded stacks"));
+    assert!(contents.contains("# flambe text flamegraph"));
+    assert!(contents.contains("total_samples:"));
+    assert!(contents.contains("samples  percent  self  self_percent  frame"));
 }
