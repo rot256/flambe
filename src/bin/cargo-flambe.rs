@@ -1,6 +1,10 @@
 use anyhow::Result;
 use clap::Parser;
-use flambe::cargo_cmd::{CargoOptions, resolve_workload};
+use flambe::{
+    backend::{ProfilerBackend, XctraceBackend},
+    cargo_cmd::{CargoOptions, resolve_workload},
+    report::write_report,
+};
 
 #[derive(Debug, Parser)]
 #[clap(bin_name = "cargo")]
@@ -17,5 +21,9 @@ fn main() -> Result<()> {
         eprintln!("workload: {:?}", workload.command);
     }
 
-    anyhow::bail!("profiling backend is not wired yet")
+    let backend = XctraceBackend;
+    let stacks = backend.profile(workload.clone(), &opt.profile_options)?;
+    write_report(&stacks, &workload.metadata, &opt.profile_options)?;
+    println!("writing report to {:?}", opt.profile_options.output);
+    Ok(())
 }

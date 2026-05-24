@@ -1,7 +1,9 @@
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use flambe::{
+    backend::{ProfilerBackend, XctraceBackend},
     cli::ProfileOptions,
+    report::write_report,
     workload::{Workload, WorkloadMetadata, WorkloadSource},
 };
 
@@ -24,8 +26,8 @@ fn main() -> Result<()> {
         return Err(anyhow!("no workload given to profile"));
     }
 
-    let command_display = opt.trailing_arguments.join(" ");
-    let _workload = Workload {
+    let command_display = Workload::command_for_display(&opt.trailing_arguments);
+    let workload = Workload {
         command: opt.trailing_arguments,
         metadata: WorkloadMetadata {
             source: WorkloadSource::Command,
@@ -35,5 +37,9 @@ fn main() -> Result<()> {
         },
     };
 
-    Err(anyhow!("standalone profiling is not wired yet"))
+    let backend = XctraceBackend;
+    let stacks = backend.profile(workload.clone(), &opt.profile)?;
+    write_report(&stacks, &workload.metadata, &opt.profile)?;
+    println!("writing report to {:?}", opt.profile.output);
+    Ok(())
 }
