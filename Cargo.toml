@@ -1,0 +1,40 @@
+[package]
+name = "flambe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Cargo-flamegraph-style text reports for Rust profiler output"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "flambe"
+path = "src/bin/flambe.rs"
+
+[[bin]]
+name = "cargo-flambe"
+path = "src/bin/cargo-flambe.rs"
+
+[dependencies]
+anyhow = "1.0.102"
+cargo_metadata = "0.23.1"
+clap = { version = "4.6.1", features = ["derive"] }
+inferno = { version = "0.12.6", default-features = false, features = ["multithreaded", "nameattr"] }
+quick-xml = { version = "0.40.1", default-features = false }
+rustc-demangle = "0.1.27"
+shlex = "2.0.1"
+tempfile = "3.27.0"
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+snapbox = "1.2.1"
+
+[target."cfg(unix)".dependencies]
+signal-hook = "0.4.4"
+
+[lints.clippy]
+fallible_impl_from = "warn"
+fn_params_excessive_bools = "warn"
+indexing_slicing = "warn"
+must_use_candidate = "warn"
+wildcard_enum_match_arm = "warn"

@@ -1,0 +1,6 @@
+/target
+/.flambe
+flambe.txt
+*.trace
+*.folded
+*.xml
