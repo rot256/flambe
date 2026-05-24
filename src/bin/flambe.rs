@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use flambe::{
-    backend::{ProfilerBackend, XctraceBackend},
+    backend::{ProfilerBackend, default_backend},
     cli::ProfileOptions,
     report::write_report,
     workload::{Workload, WorkloadMetadata, WorkloadSource},
@@ -37,7 +37,7 @@ fn main() -> Result<()> {
         },
     };
 
-    let backend = XctraceBackend;
+    let backend = default_backend();
     let stacks = backend.profile(workload.clone(), &opt.profile)?;
     write_report(&stacks, &workload.metadata, &opt.profile)?;
     println!("writing report to {:?}", opt.profile.output);

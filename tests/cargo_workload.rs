@@ -14,6 +14,9 @@ fn profile_options(output: PathBuf) -> ProfileOptions {
         max_stacks: 50,
         min_percent: 0.5,
         time_limit: None,
+        frequency: None,
+        event: None,
+        no_inline: false,
         keep_raw: false,
         verbose: false,
         post_process: None,
@@ -73,6 +76,46 @@ fn resolves_binary_workload_from_manifest_path() {
     assert!(workload.metadata.command_display.contains("fixture-bin"));
     assert!(workload.metadata.command_display.contains("--demo"));
     assert_eq!(workload.command.last().map(String::as_str), Some("--demo"));
+    assert_eq!(
+        workload
+            .metadata
+            .cargo
+            .as_ref()
+            .map(|cargo| cargo.target.as_str()),
+        Some("fixture-bin")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resolves_binary_workload_from_symlinked_manifest_path() {
+    let dir = fixture_crate();
+    let link_dir = tempfile::tempdir().expect("link tempdir");
+    let link_path = link_dir.path().join("linked-fixture");
+    std::os::unix::fs::symlink(dir.path(), &link_path).expect("symlink fixture");
+
+    let mut options = CargoOptions {
+        dev: true,
+        profile: None,
+        package: None,
+        bin: Some("fixture-bin".to_string()),
+        target: None,
+        example: None,
+        test: None,
+        unit_test: None,
+        unit_test_kind: None,
+        unit_bench: None,
+        bench: None,
+        manifest_path: Some(link_path.join("Cargo.toml")),
+        features: None,
+        no_default_features: false,
+        release: false,
+        profile_options: profile_options(dir.path().join("profile.txt")),
+        trailing_arguments: Vec::new(),
+    };
+
+    let workload = resolve_workload(&mut options).expect("workload");
+    assert_eq!(workload.metadata.source, WorkloadSource::Cargo);
     assert_eq!(
         workload
             .metadata

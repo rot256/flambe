@@ -445,7 +445,11 @@ fn find_unique_target(
         .into_iter()
         .filter(|package| match pkg {
             Some(pkg) => package.name == pkg,
-            None => package.manifest_path.starts_with(&crate_root),
+            None => package
+                .manifest_path
+                .parent()
+                .and_then(|path| path.canonicalize().ok())
+                .is_some_and(|package_root| package_root.starts_with(&crate_root)),
         })
         .peekable();
 

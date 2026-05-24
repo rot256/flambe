@@ -78,3 +78,47 @@ jobs:
           grep -q '## Sample summary' cargo-flambe-smoke.txt
           grep -q '## Top frames' cargo-flambe-smoke.txt
           grep -q '## Raw folded stacks' cargo-flambe-smoke.txt
+
+  linux-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Enable perf for smoke test
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" || sudo apt-get install -y linux-tools-common linux-tools-generic linux-tools-azure
+          if ! perf --version >/dev/null 2>&1; then
+            perf_path="$(find /usr/lib/linux-tools -name perf -type f | sort -Vr | head -n 1)"
+            test -n "$perf_path"
+            echo "PERF=$perf_path" >> "$GITHUB_ENV"
+          fi
+          sudo sysctl -w kernel.perf_event_paranoid=1
+      - run: cargo build --bins
+      - name: Run flambe
+        run: |
+          set -euo pipefail
+          target/debug/flambe --event cpu-clock -o flambe-smoke.txt -- /bin/sh -c 'i=0; while [ $i -lt 1000000 ]; do i=$((i + 1)); done'
+          grep -q '## Sample summary' flambe-smoke.txt
+          grep -q '## Top frames' flambe-smoke.txt
+          grep -q '## Raw folded stacks' flambe-smoke.txt
+      - name: Run cargo flambe
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/target/debug:$PATH"
+          mkdir -p /tmp/flambe-smoke/src
+          printf '%s\n' '[package]' 'name = "flambe-smoke"' 'version = "0.1.0"' 'edition = "2024"' > /tmp/flambe-smoke/Cargo.toml
+          printf '%s\n' \
+            'fn main() {' \
+            '    let mut value = 0_u64;' \
+            '    for i in 0..5_000_000 {' \
+            '        value = value.wrapping_add(i);' \
+            '    }' \
+            '    println!("{value}");' \
+            '}' \
+            > /tmp/flambe-smoke/src/main.rs
+          cargo flambe --manifest-path /tmp/flambe-smoke/Cargo.toml --dev --event cpu-clock -o cargo-flambe-smoke.txt
+          grep -q '## Sample summary' cargo-flambe-smoke.txt
+          grep -q '## Top frames' cargo-flambe-smoke.txt
+          grep -q '## Raw folded stacks' cargo-flambe-smoke.txt

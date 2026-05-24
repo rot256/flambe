@@ -24,6 +24,18 @@ pub struct ProfileOptions {
     #[clap(long)]
     pub time_limit: Option<String>,
 
+    /// Sampling frequency in Hz.
+    #[clap(short = 'F', long = "freq")]
+    pub frequency: Option<u32>,
+
+    /// Linux perf event to sample, such as cpu-clock or cycles.
+    #[clap(long)]
+    pub event: Option<String>,
+
+    /// Disable inline expansion while running perf script.
+    #[clap(long = "no-inline")]
+    pub no_inline: bool,
+
     /// Keep raw profiler artifacts.
     #[clap(long)]
     pub keep_raw: bool,
@@ -35,4 +47,11 @@ pub struct ProfileOptions {
     /// Run a command to filter folded stacks through stdin/stdout.
     #[clap(long)]
     pub post_process: Option<String>,
+}
+
+impl ProfileOptions {
+    #[must_use]
+    pub fn frequency(&self) -> u32 {
+        self.frequency.unwrap_or(997)
+    }
 }
