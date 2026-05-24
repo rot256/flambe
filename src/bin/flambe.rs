@@ -30,6 +30,8 @@ fn main() -> Result<()> {
         metadata: WorkloadMetadata {
             source: WorkloadSource::Command,
             command_display,
+            cargo: None,
+            warnings: Vec::new(),
         },
     };
 
