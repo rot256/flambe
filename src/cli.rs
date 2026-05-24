@@ -20,6 +20,10 @@ pub struct ProfileOptions {
     #[clap(long, default_value_t = 0.5)]
     pub min_percent: f64,
 
+    /// Maximum xctrace capture duration, such as 10s or 1m.
+    #[clap(long)]
+    pub time_limit: Option<String>,
+
     /// Keep raw profiler artifacts.
     #[clap(long)]
     pub keep_raw: bool,
