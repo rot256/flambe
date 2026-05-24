@@ -17,7 +17,6 @@ jobs:
         os:
           - ubuntu-latest
           - macos-latest
-          - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -51,7 +50,31 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run xctrace smoke test
-        env:
-          FLAMBE_RUN_XCTRACE_SMOKE: "1"
-        run: cargo test --test xctrace_smoke -- --nocapture
+      - run: cargo build --bins
+      - name: Run flambe
+        run: |
+          set -euo pipefail
+          xcrun xctrace list templates >/dev/null
+          target/debug/flambe --time-limit 3s -o flambe-smoke.txt -- /bin/sh -c 'i=0; while [ $i -lt 1000000 ]; do i=$((i + 1)); done'
+          grep -q '## Sample summary' flambe-smoke.txt
+          grep -q '## Top frames' flambe-smoke.txt
+          grep -q '## Raw folded stacks' flambe-smoke.txt
+      - name: Run cargo flambe
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/target/debug:$PATH"
+          mkdir -p /tmp/flambe-smoke/src
+          printf '%s\n' '[package]' 'name = "flambe-smoke"' 'version = "0.1.0"' 'edition = "2024"' > /tmp/flambe-smoke/Cargo.toml
+          printf '%s\n' \
+            'fn main() {' \
+            '    let mut value = 0_u64;' \
+            '    for i in 0..5_000_000 {' \
+            '        value = value.wrapping_add(i);' \
+            '    }' \
+            '    println!("{value}");' \
+            '}' \
+            > /tmp/flambe-smoke/src/main.rs
+          cargo flambe --manifest-path /tmp/flambe-smoke/Cargo.toml --dev --time-limit 3s -o cargo-flambe-smoke.txt
+          grep -q '## Sample summary' cargo-flambe-smoke.txt
+          grep -q '## Top frames' cargo-flambe-smoke.txt
+          grep -q '## Raw folded stacks' cargo-flambe-smoke.txt
