@@ -62,3 +62,34 @@ pub enum FoldedParseError {
     MissingSamples,
     InvalidSamples(String),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{FoldedParseError, FoldedStacks, parse_folded_line};
+
+    #[test]
+    fn parses_folded_line() {
+        let stack = parse_folded_line("main;work;leaf 42").expect("valid stack");
+        assert_eq!(stack.frames, ["main", "work", "leaf"]);
+        assert_eq!(stack.samples, 42);
+    }
+
+    #[test]
+    fn rejects_malformed_folded_lines() {
+        assert_eq!(parse_folded_line(""), Err(FoldedParseError::Empty));
+        assert_eq!(
+            parse_folded_line("main;leaf"),
+            Err(FoldedParseError::MissingSamples)
+        );
+        assert_eq!(
+            parse_folded_line("main;leaf nope"),
+            Err(FoldedParseError::InvalidSamples("nope".to_string()))
+        );
+    }
+
+    #[test]
+    fn round_trips_folded_text() {
+        let stacks = FoldedStacks::from_folded_text("main;hot 5\nmain;cold 1\n");
+        assert_eq!(stacks.to_folded_text(), "main;hot 5\nmain;cold 1");
+    }
+}
