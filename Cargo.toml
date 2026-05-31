@@ -27,7 +27,7 @@ tempfile = "3.27.0"
 [dev-dependencies]
 assert_cmd = "2.2.2"
 predicates = "3.1.4"
-snapbox = "1.2.1"
+snapbox = "1.2.2"
 
 [target."cfg(unix)".dependencies]
 signal-hook = "0.4.4"
