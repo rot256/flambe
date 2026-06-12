@@ -1,9 +1,16 @@
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 
 pub const DEFAULT_FOLDED: &str = "flambe.folded";
 pub const DEFAULT_TEXT_FLAMEGRAPH: &str = "flambe.txt";
+
+#[derive(ValueEnum, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Json,
+}
 
 #[derive(Args, Debug, Clone)]
 pub struct CaptureOptions {
@@ -79,6 +86,32 @@ pub struct SummaryOptions {
     /// Minimum percentage shown in top sections.
     #[clap(long, default_value_t = 0.5)]
     pub min_percent: f64,
+
+    /// Output format.
+    #[clap(long, value_enum, default_value_t = OutputFormat::default())]
+    pub format: OutputFormat,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct DiffOptions {
+    /// Baseline folded-stack path.
+    pub baseline: PathBuf,
+
+    /// Current folded-stack path.
+    #[clap(default_value = DEFAULT_FOLDED)]
+    pub current: PathBuf,
+
+    /// Number of rows to show.
+    #[clap(long, default_value_t = 30)]
+    pub top: usize,
+
+    /// Minimum absolute percent-point delta shown.
+    #[clap(long, default_value_t = 0.5)]
+    pub min_percent: f64,
+
+    /// Output format.
+    #[clap(long, value_enum, default_value_t = OutputFormat::default())]
+    pub format: OutputFormat,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -86,6 +119,10 @@ pub struct QueryOptions {
     /// Folded-stack input path.
     #[clap(short, long, default_value = DEFAULT_FOLDED)]
     pub input: PathBuf,
+
+    /// Output format.
+    #[clap(long, value_enum, global = true, default_value_t = OutputFormat::default())]
+    pub format: OutputFormat,
 
     #[clap(subcommand)]
     pub command: QueryCommand,

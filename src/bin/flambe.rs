@@ -2,9 +2,9 @@ use anyhow::{Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use flambe::{
     backend::{ProfilerBackend, default_backend},
-    cli::{CaptureOptions, QueryOptions, RenderOptions, SummaryOptions},
+    cli::{CaptureOptions, DiffOptions, QueryOptions, RenderOptions, SummaryOptions},
     folded::FoldedStacks,
-    report::{write_query, write_summary, write_text_flamegraph},
+    report::{write_diff, write_query, write_summary, write_text_flamegraph},
     workload::{Workload, WorkloadMetadata, WorkloadSource},
 };
 
@@ -28,6 +28,9 @@ enum Command {
 
     /// Explore captured samples.
     Query(QueryOptions),
+
+    /// Compare two folded-stack captures symbol by symbol.
+    Diff(DiffOptions),
 }
 
 #[derive(Debug, Args)]
@@ -46,6 +49,7 @@ fn main() -> Result<()> {
         Command::Render(render) => render_command(render),
         Command::Summary(summary) => summary_command(summary),
         Command::Query(query) => query_command(query),
+        Command::Diff(diff) => diff_command(diff),
     }
 }
 
@@ -68,14 +72,17 @@ fn capture_command(capture: CaptureCommand) -> Result<()> {
     let backend = default_backend();
     let stacks = backend.profile(workload, &capture.options)?;
     stacks.write_to_path(&capture.options.output)?;
-    println!("writing folded stacks to {:?}", capture.options.output);
+    println!(
+        "writing folded stacks to {}",
+        capture.options.output.display()
+    );
     Ok(())
 }
 
 fn render_command(render: RenderOptions) -> Result<()> {
     let stacks = FoldedStacks::from_path(&render.input)?;
     write_text_flamegraph(&stacks, &render.output)?;
-    println!("writing text flamegraph to {:?}", render.output);
+    println!("writing text flamegraph to {}", render.output.display());
     Ok(())
 }
 
@@ -87,4 +94,10 @@ fn summary_command(summary: SummaryOptions) -> Result<()> {
 fn query_command(query: QueryOptions) -> Result<()> {
     let stacks = FoldedStacks::from_path(&query.input)?;
     write_query(&stacks, &query)
+}
+
+fn diff_command(diff: DiffOptions) -> Result<()> {
+    let baseline = FoldedStacks::from_path(&diff.baseline)?;
+    let current = FoldedStacks::from_path(&diff.current)?;
+    write_diff(&baseline, &current, &diff)
 }

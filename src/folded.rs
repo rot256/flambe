@@ -21,7 +21,14 @@ impl FoldedStacks {
         let path = path.as_ref();
         let text = fs::read_to_string(path)
             .with_context(|| format!("unable to read {}", path.display()))?;
-        Ok(Self::from_folded_text(&text))
+        let (stacks, dropped) = Self::from_folded_text_counting(&text);
+        if dropped > 0 {
+            eprintln!(
+                "warning: dropped {dropped} malformed line(s) from {}",
+                path.display()
+            );
+        }
+        Ok(stacks)
     }
 
     pub fn write_to_path(&self, path: impl Into<PathBuf>) -> Result<()> {
@@ -32,11 +39,30 @@ impl FoldedStacks {
 
     #[must_use]
     pub fn from_folded_text(text: &str) -> Self {
+        Self::from_folded_text_counting(text).0
+    }
+
+    /// Parse folded text, also returning the number of malformed lines that
+    /// were dropped. Blank lines are skipped without counting as malformed.
+    #[must_use]
+    pub fn from_folded_text_counting(text: &str) -> (Self, usize) {
+        let mut dropped = 0usize;
         let stacks = text
             .lines()
-            .filter_map(|line| parse_folded_line(line).ok())
+            .filter_map(|line| match parse_folded_line(line) {
+                Ok(stack) => Some(stack),
+                Err(FoldedParseError::Empty) => None,
+                Err(
+                    FoldedParseError::MissingFrames
+                    | FoldedParseError::MissingSamples
+                    | FoldedParseError::InvalidSamples(_),
+                ) => {
+                    dropped += 1;
+                    None
+                }
+            })
             .collect();
-        Self { stacks }
+        (Self { stacks }, dropped)
     }
 
     #[must_use]
@@ -105,6 +131,21 @@ mod tests {
             parse_folded_line("main;leaf nope"),
             Err(FoldedParseError::InvalidSamples("nope".to_string()))
         );
+    }
+
+    #[test]
+    fn counts_dropped_malformed_lines() {
+        let text = "main;hot 5\nnot a folded line\nmain;cold 1\nmain;leaf nope\n";
+        let (stacks, dropped) = FoldedStacks::from_folded_text_counting(text);
+        assert_eq!(stacks.stacks.len(), 2);
+        assert_eq!(dropped, 2);
+    }
+
+    #[test]
+    fn blank_lines_are_not_counted_as_malformed() {
+        let (stacks, dropped) = FoldedStacks::from_folded_text_counting("main;hot 5\n\n  \n");
+        assert_eq!(stacks.stacks.len(), 1);
+        assert_eq!(dropped, 0);
     }
 
     #[test]

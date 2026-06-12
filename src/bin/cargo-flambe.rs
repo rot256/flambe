@@ -38,8 +38,8 @@ fn main() -> Result<()> {
             let stacks = backend.profile(workload, &capture.capture_options)?;
             stacks.write_to_path(&capture.capture_options.output)?;
             println!(
-                "writing folded stacks to {:?}",
-                capture.capture_options.output
+                "writing folded stacks to {}",
+                capture.capture_options.output.display()
             );
         }
     }

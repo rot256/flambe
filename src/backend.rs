@@ -116,13 +116,52 @@ pub fn apply_post_process(stacks: &str, command: Option<&str>) -> Result<String>
     String::from_utf8(output).context("post-process output was not UTF-8")
 }
 
+/// Directory where raw profiler artifacts are kept with --keep-raw.
+pub const RAW_ARTIFACT_DIR: &str = ".flambe";
+
+/// Holds backend artifacts either in a temporary directory (removed on drop)
+/// or in the persistent [`RAW_ARTIFACT_DIR`] when --keep-raw is set.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct ArtifactDir {
+    _tempdir: Option<tempfile::TempDir>,
+    dir: std::path::PathBuf,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl ArtifactDir {
+    fn new(keep_raw: bool) -> Result<Self> {
+        if keep_raw {
+            let dir = std::path::PathBuf::from(RAW_ARTIFACT_DIR);
+            std::fs::create_dir_all(&dir).with_context(|| {
+                format!("unable to create {RAW_ARTIFACT_DIR} artifact directory")
+            })?;
+            return Ok(Self {
+                _tempdir: None,
+                dir,
+            });
+        }
+
+        let tempdir =
+            tempfile::tempdir().context("unable to create temporary profile directory")?;
+        let dir = tempdir.path().to_path_buf();
+        Ok(Self {
+            _tempdir: Some(tempdir),
+            dir,
+        })
+    }
+
+    fn join(&self, file_name: &str) -> std::path::PathBuf {
+        self.dir.join(file_name)
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{
         borrow::Cow,
         env, fs,
         io::{BufRead, BufReader, BufWriter, Cursor, Error, ErrorKind, Write},
-        path::{Path, PathBuf},
+        path::Path,
         process::{Command, ExitStatus},
     };
 
@@ -130,10 +169,12 @@ mod macos {
     use inferno::{collapse::Collapse, collapse::xctrace::Folder};
     use quick_xml::events::Event;
     use rustc_demangle::try_demangle;
-    use tempfile::TempDir;
 
     use crate::{
-        backend::apply_post_process, cli::CaptureOptions, folded::FoldedStacks, workload::Workload,
+        backend::{ArtifactDir, apply_post_process},
+        cli::CaptureOptions,
+        folded::FoldedStacks,
+        workload::Workload,
     };
 
     pub fn profile_with_xctrace(
@@ -150,13 +191,17 @@ mod macos {
             bail!("--no-inline is only supported by the Linux perf backend");
         }
 
-        let artifacts = Artifacts::new(options.keep_raw)?;
-        record(&workload.command, options, &artifacts.trace_file)?;
-        let exported = export(&artifacts.trace_file)?;
+        let artifacts = ArtifactDir::new(options.keep_raw)?;
+        let trace_file = artifacts.join("profile.trace");
+        let xml_file = artifacts.join("time-profile.xml");
+        let folded_file = artifacts.join("stacks.folded");
+
+        record(&workload.command, options, &trace_file)?;
+        let exported = export(&trace_file)?;
 
         if options.keep_raw {
-            fs::write(&artifacts.xml_file, &exported)
-                .with_context(|| format!("unable to write {}", artifacts.xml_file.display()))?;
+            fs::write(&xml_file, &exported)
+                .with_context(|| format!("unable to write {}", xml_file.display()))?;
         }
 
         let demangled =
@@ -165,45 +210,11 @@ mod macos {
         let folded = apply_post_process(&folded, options.post_process.as_deref())?;
 
         if options.keep_raw {
-            fs::write(&artifacts.folded_file, folded.as_bytes())
-                .with_context(|| format!("unable to write {}", artifacts.folded_file.display()))?;
+            fs::write(&folded_file, folded.as_bytes())
+                .with_context(|| format!("unable to write {}", folded_file.display()))?;
         }
 
         Ok(FoldedStacks::from_folded_text(&folded))
-    }
-
-    struct Artifacts {
-        _tempdir: Option<TempDir>,
-        trace_file: PathBuf,
-        xml_file: PathBuf,
-        folded_file: PathBuf,
-    }
-
-    impl Artifacts {
-        fn new(keep_raw: bool) -> Result<Self> {
-            if keep_raw {
-                let dir = PathBuf::from(".flambe");
-                fs::create_dir_all(&dir).context("unable to create .flambe artifact directory")?;
-                return Ok(Self {
-                    _tempdir: None,
-                    trace_file: dir.join("profile.trace"),
-                    xml_file: dir.join("time-profile.xml"),
-                    folded_file: dir.join("stacks.folded"),
-                });
-            }
-
-            let tempdir =
-                tempfile::tempdir().context("unable to create temporary profile directory")?;
-            let trace_file = tempdir.path().join("profile.trace");
-            let xml_file = tempdir.path().join("time-profile.xml");
-            let folded_file = tempdir.path().join("stacks.folded");
-            Ok(Self {
-                _tempdir: Some(tempdir),
-                trace_file,
-                xml_file,
-                folded_file,
-            })
-        }
     }
 
     fn record(command: &[String], options: &CaptureOptions, trace_file: &Path) -> Result<()> {
@@ -261,8 +272,12 @@ mod macos {
         bail!("{name} failed with status {status}")
     }
 
+    /// Exit code xctrace returns when recording stops early (Ctrl-C or
+    /// --time-limit expiry); the recorded trace is still valid.
+    const XCTRACE_INTERRUPTED_EXIT_CODE: i32 = 54;
+
     fn interrupted_xctrace(status: ExitStatus) -> bool {
-        status.code() == Some(54)
+        status.code() == Some(XCTRACE_INTERRUPTED_EXIT_CODE)
     }
 
     fn xctrace_command() -> Command {
@@ -349,10 +364,12 @@ pub mod linux {
         collapse::perf::{Folder, Options as CollapseOptions},
     };
     use rustc_demangle::demangle_stream;
-    use tempfile::TempDir;
 
     use crate::{
-        backend::apply_post_process, cli::CaptureOptions, folded::FoldedStacks, workload::Workload,
+        backend::{ArtifactDir, apply_post_process},
+        cli::CaptureOptions,
+        folded::FoldedStacks,
+        workload::Workload,
     };
 
     pub fn profile_with_perf(workload: Workload, options: &CaptureOptions) -> Result<FoldedStacks> {
@@ -361,58 +378,28 @@ pub mod linux {
         }
 
         let perf = perf_command()?;
-        let artifacts = Artifacts::new(options.keep_raw)?;
-        record(&perf, &workload.command, options, &artifacts.perf_data)?;
-        let script = script(&perf, options, &artifacts.perf_data)?;
+        let artifacts = ArtifactDir::new(options.keep_raw)?;
+        let perf_data = artifacts.join("perf.data");
+        let script_file = artifacts.join("perf-script.txt");
+        let folded_file = artifacts.join("stacks.folded");
+
+        record(&perf, &workload.command, options, &perf_data)?;
+        let script = script(&perf, options, &perf_data)?;
 
         if options.keep_raw {
-            fs::write(&artifacts.script_file, &script)
-                .with_context(|| format!("unable to write {}", artifacts.script_file.display()))?;
+            fs::write(&script_file, &script)
+                .with_context(|| format!("unable to write {}", script_file.display()))?;
         }
 
         let folded = collapse_perf_script(&script)?;
         let folded = apply_post_process(&folded, options.post_process.as_deref())?;
 
         if options.keep_raw {
-            fs::write(&artifacts.folded_file, folded.as_bytes())
-                .with_context(|| format!("unable to write {}", artifacts.folded_file.display()))?;
+            fs::write(&folded_file, folded.as_bytes())
+                .with_context(|| format!("unable to write {}", folded_file.display()))?;
         }
 
         Ok(FoldedStacks::from_folded_text(&folded))
-    }
-
-    struct Artifacts {
-        _tempdir: Option<TempDir>,
-        perf_data: PathBuf,
-        script_file: PathBuf,
-        folded_file: PathBuf,
-    }
-
-    impl Artifacts {
-        fn new(keep_raw: bool) -> Result<Self> {
-            if keep_raw {
-                let dir = PathBuf::from(".flambe");
-                fs::create_dir_all(&dir).context("unable to create .flambe artifact directory")?;
-                return Ok(Self {
-                    _tempdir: None,
-                    perf_data: dir.join("perf.data"),
-                    script_file: dir.join("perf-script.txt"),
-                    folded_file: dir.join("stacks.folded"),
-                });
-            }
-
-            let tempdir =
-                tempfile::tempdir().context("unable to create temporary profile directory")?;
-            let perf_data = tempdir.path().join("perf.data");
-            let script_file = tempdir.path().join("perf-script.txt");
-            let folded_file = tempdir.path().join("stacks.folded");
-            Ok(Self {
-                _tempdir: Some(tempdir),
-                perf_data,
-                script_file,
-                folded_file,
-            })
-        }
     }
 
     fn record(

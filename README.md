@@ -12,6 +12,7 @@ flambe capture -- ./target/release/my-binary
 flambe render
 flambe summary
 flambe query functions
+flambe diff baseline.folded
 ```
 
 For Cargo targets:
@@ -84,3 +85,37 @@ flambe query paths --containing parse
 
 Query matching defaults to substring matching. Add `--exact` to match complete
 function names or paths.
+
+`diff` compares two folded-stack captures symbol by symbol, for example before
+and after an optimization:
+
+```bash
+flambe capture -o baseline.folded -- ./target/release/my-binary
+# ... make changes, rebuild ...
+flambe capture -- ./target/release/my-binary
+flambe diff baseline.folded
+```
+
+Because two captures rarely contain the same number of samples, each symbol is
+normalized to percent of its own profile's total; deltas are reported in
+percentage points. Rows are ranked by the larger of the absolute self and
+inclusive deltas. `--top` and `--min-percent` control how many rows are shown.
+
+```text
+self_delta  incl_delta  self_base%  self_cur%  incl_base%  incl_cur%  function
++30.00%  +30.00%  60.00%  90.00%  60.00%  90.00%  hash
+```
+
+## JSON output
+
+`summary`, `query`, and `diff` accept `--format json` for machine-readable
+output:
+
+```bash
+flambe summary --format json
+flambe query functions --format json
+flambe diff baseline.folded --format json
+```
+
+Every JSON document carries a top-level `schema_version` field, which is
+incremented on breaking changes to the output shape.
